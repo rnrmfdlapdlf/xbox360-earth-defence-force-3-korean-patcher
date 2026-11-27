@@ -10,6 +10,8 @@ Xbox 360 일본판 `지구방위군3` ISO에 현재 확정된 한글 패치(AI �
 
 ![Sample 3](samples/sample3.jpg)
 
+![Sample 4](samples/sample4.jpg)
+
 ## 사용법
 
 1. 일본판 ISO를 창에 드래그하거나 클릭해서 선택합니다.
