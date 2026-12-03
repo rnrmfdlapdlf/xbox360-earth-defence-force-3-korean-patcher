@@ -4,254 +4,198 @@ using System.Web.Script.Serialization;
 
 namespace Edf3Koreanizer.Patcher;
 
-internal enum PatchStage
+/// <summary>만들 결과물 형식. 여러 개를 함께 고를 수 있다.</summary>
+[Flags]
+internal enum OutputFormats
 {
-    IsoValidation,
-    WorkFolder,
-    Extraction,
-    XexValidation,
-    DeltaPatch,
-    Repackaging
+    None = 0,
+    Iso = 1,
+    God = 2,
+    Xex = 4
 }
 
-internal enum PatchStageState
+/// <summary>진행률(0~100)과 상태 문구. AppendToLog가 true인 문구만 로그 창에 한 줄로 남긴다.</summary>
+internal sealed record PatchProgress(int Percent, string Message, bool AppendToLog);
+
+internal sealed record EnvironmentCheckResult(IReadOnlyList<string> Problems, int PatchFileCount)
 {
-    Waiting,
-    Running,
-    Completed,
-    Failed
+    public bool IsValid => Problems.Count == 0;
 }
 
-internal sealed record PatchEvent(
-    PatchStage Stage,
-    PatchStageState State,
-    string Message,
-    int? Current = null,
-    int? Total = null);
-
-internal sealed record ToolValidationResult(
-    bool XexToolValid,
-    bool ExisoValid,
-    bool PackageValid,
-    string XexToolMessage,
-    string ExisoMessage,
-    string PackageMessage)
-{
-    public bool IsValid => XexToolValid && ExisoValid && PackageValid;
-}
-
-internal sealed record PatchResult(string OutputIsoPath, string PatchVersion);
+internal sealed record PatchResult(IReadOnlyList<string> OutputPaths, string PatchVersion, int PatchFileCount);
 
 internal sealed class PatchEngine
 {
-    private readonly string _assetRoot;
-    private readonly string _toolRoot;
+    private const string RequiredXexToolVersion = "XexTool v6.3";
+
     private readonly string _packageRoot;
     private readonly string _exisoPath;
+    private readonly string _iso2GodPath;
+    private readonly string _xexToolPath;
     private readonly string _manifestPath;
 
     public PatchEngine()
     {
-        _assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets");
-        _toolRoot = Path.Combine(_assetRoot, "Tools");
-        _packageRoot = Path.Combine(_assetRoot, "Patch");
-        _exisoPath = Path.Combine(_toolRoot, "exiso.exe");
+        AssetRoot = Path.Combine(AppContext.BaseDirectory, "Assets");
+        var toolRoot = Path.Combine(AssetRoot, "Tools");
+        _packageRoot = Path.Combine(AssetRoot, "Patch");
+        _exisoPath = Path.Combine(toolRoot, "exiso.exe");
+        _iso2GodPath = Path.Combine(toolRoot, "iso2god.exe");
+        _xexToolPath = Path.Combine(toolRoot, "xextool.exe");
         _manifestPath = Path.Combine(_packageRoot, "manifest.json");
     }
 
-    public async Task<ToolValidationResult> ValidateEnvironmentAsync(
-        string? xexToolPath,
-        CancellationToken cancellationToken = default)
+    public string AssetRoot { get; }
+
+    /// <summary>프로그램과 함께 배포되는 도구(exiso, iso2god, xextool 6.3)와 패치 데이터를 확인한다.</summary>
+    public async Task<EnvironmentCheckResult> ValidateEnvironmentAsync(CancellationToken cancellationToken = default)
     {
-        var xexValid = false;
-        var exisoValid = false;
-        var packageValid = false;
-        var xexMessage = "XexTool v6.3을 찾을 수 없습니다.";
-        var exisoMessage = "ISO 도구를 찾을 수 없습니다.";
-        var packageMessage = "패치 데이터를 찾을 수 없습니다.";
+        var problems = new List<string>();
 
-        if (!string.IsNullOrWhiteSpace(xexToolPath) && File.Exists(xexToolPath))
+        if (!await ToolOutputContainsAsync(_exisoPath, new[] { "-v" }, "extract-xiso", cancellationToken))
         {
-            try
-            {
-                var result = await ProcessRunner.RunAsync(
-                    xexToolPath!,
-                    Array.Empty<string>(),
-                    cancellationToken);
-                xexValid = ContainsIgnoreCase(result.CombinedOutput, "XexTool v6.3");
-                xexMessage = xexValid
-                    ? "XexTool v6.3 확인"
-                    : "XexTool 버전이 6.3이 아닙니다.";
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                xexMessage = "XexTool 실행 실패";
-            }
+            problems.Add("ISO 도구(Assets\\Tools\\exiso.exe)를 확인할 수 없습니다.");
         }
 
-        if (File.Exists(_exisoPath))
+        if (!await ToolOutputContainsAsync(_iso2GodPath, new[] { "--version" }, "iso2god", cancellationToken))
         {
-            try
-            {
-                var result = await ProcessRunner.RunAsync(
-                    _exisoPath,
-                    new[] { "-v" },
-                    cancellationToken);
-                exisoValid = result.ExitCode == 0 &&
-                             ContainsIgnoreCase(result.CombinedOutput, "extract-xiso");
-                exisoMessage = exisoValid ? "ISO 도구 확인" : "ISO 도구 확인 실패";
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                exisoMessage = "ISO 도구 실행 실패";
-            }
+            problems.Add("GOD 변환 도구(Assets\\Tools\\iso2god.exe)를 확인할 수 없습니다.");
         }
 
+        if (!await ToolOutputContainsAsync(_xexToolPath, Array.Empty<string>(), RequiredXexToolVersion, cancellationToken))
+        {
+            problems.Add("XEX 도구(Assets\\Tools\\xextool.exe 6.3)를 확인할 수 없습니다.");
+        }
+
+        var patchFileCount = 0;
         try
         {
             var manifest = await LoadManifestAsync(cancellationToken);
-            var patchFileCount = GetPatchFileCount(manifest);
-            packageValid = manifest.FormatVersion == 1 && patchFileCount > 0;
-            packageMessage = packageValid
-                ? $"전체 패치 확인 ({patchFileCount:N0}개 파일)"
-                : "패치 데이터가 올바르지 않습니다.";
+            patchFileCount = GetPatchFileCount(manifest);
+            if (manifest.FormatVersion != 1 || patchFileCount == 0)
+            {
+                problems.Add("패치 데이터(Assets\\Patch)가 올바르지 않습니다.");
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            packageMessage = "패치 데이터 확인 실패";
+            problems.Add("패치 데이터(Assets\\Patch)를 읽을 수 없습니다.");
         }
 
-        return new ToolValidationResult(
-            xexValid,
-            exisoValid,
-            packageValid,
-            xexMessage,
-            exisoMessage,
-            packageMessage);
+        return new EnvironmentCheckResult(problems, patchFileCount);
     }
 
     public async Task<PatchResult> RunAsync(
-        string isoPath,
-        string xexToolPath,
-        IProgress<PatchEvent> progress,
-        IProgress<string> log,
+        GameSource source,
+        OutputFormats outputs,
+        IProgress<PatchProgress> progress,
         CancellationToken cancellationToken)
     {
-        var environment = await ValidateEnvironmentAsync(xexToolPath, cancellationToken);
+        if (outputs == OutputFormats.None)
+        {
+            throw new InvalidOperationException("출력 형식을 하나 이상 선택해 주세요.");
+        }
+
+        Stage(progress, 1, "패치 도구 확인 중...");
+        var environment = await ValidateEnvironmentAsync(cancellationToken);
         if (!environment.IsValid)
         {
-            throw new InvalidOperationException("필수 도구 또는 패치 데이터 검증에 실패했습니다.");
+            throw new InvalidOperationException(string.Join(Environment.NewLine, environment.Problems));
+        }
+
+        Stage(progress, 3, "원본 게임 확인 중...");
+        if (!source.Exists())
+        {
+            throw new FileNotFoundException("선택한 원본 게임이 존재하지 않습니다.", source.Path);
+        }
+
+        if (source.Kind == GameSourceKind.Iso && new FileInfo(source.Path).Length < 1024 * 1024)
+        {
+            throw new InvalidDataException("ISO 파일의 크기가 올바르지 않습니다.");
         }
 
         var manifest = await LoadManifestAsync(cancellationToken);
-        var inputIsoPath = Path.GetFullPath(isoPath);
-        var inputDirectory = Path.GetDirectoryName(inputIsoPath)
-                             ?? throw new InvalidOperationException("ISO 폴더를 확인할 수 없습니다.");
-        var workContainer = Path.Combine(inputDirectory, ".edf3-koreanizer-work");
-        var workRoot = Path.Combine(workContainer, Guid.NewGuid().ToString("N"));
-        var extractedRoot = Path.Combine(workRoot, "disc");
-        var outputIsoPath = CreateUniqueOutputPath(inputIsoPath);
-        var outputStarted = false;
+        var tools = new DiscImageTools(_exisoPath, _iso2GodPath);
+
+        var outputDirectory = source.OutputDirectory;
+        var baseName = source.BaseName;
+        var workName = baseName + "_patcher_work";
+        var workRoot = GetAvailablePath(Path.Combine(outputDirectory, workName), string.Empty);
+        var extractRoot = Path.Combine(workRoot, "disc");
+
+        // ISO는 체크했을 때만 원본 옆에 남긴다. GOD만 만들 때는 작업 폴더 안에 임시로 만들고 함께 지운다.
+        var wantIso = outputs.HasFlag(OutputFormats.Iso);
+        var wantGod = outputs.HasFlag(OutputFormats.God);
+        var wantXex = outputs.HasFlag(OutputFormats.Xex);
+        var outputIsoPath = wantIso
+            ? GetAvailablePath(Path.Combine(outputDirectory, baseName + "_repacked"), ".iso")
+            : Path.Combine(workRoot, baseName + "_repacked.iso");
+        var outputGodDirectory = wantGod ? GetAvailablePath(Path.Combine(outputDirectory, baseName + "_GOD"), string.Empty) : null;
+        var outputXexDirectory = wantXex ? GetAvailablePath(Path.Combine(outputDirectory, baseName + "_XEX"), string.Empty) : null;
 
         try
         {
-            Report(progress, PatchStage.IsoValidation, PatchStageState.Running, "ISO 형식 확인 중");
-            ValidateInputIso(inputIsoPath);
-            var listResult = await ProcessRunner.RunAsync(
-                _exisoPath,
-                new[] { "-l", inputIsoPath },
+            Directory.CreateDirectory(extractRoot);
+            await tools.PrepareExtractedGameAsync(
+                source,
+                workRoot,
+                extractRoot,
+                (percent, message, appendToLog) => progress.Report(new PatchProgress(percent, message, appendToLog)),
                 cancellationToken);
-            if (listResult.ExitCode != 0)
-            {
-                throw new InvalidDataException("지원되는 Xbox 360 ISO가 아닙니다.");
-            }
 
-            Report(progress, PatchStage.IsoValidation, PatchStageState.Completed, "ISO 형식 확인 완료");
-            log.Report("ISO 컨테이너를 확인했습니다.");
+            Stage(progress, 25, "일본판 XEX 확인 중...");
+            await ValidateGameXexAsync(extractRoot, manifest.TitleId, cancellationToken);
 
-            Report(progress, PatchStage.WorkFolder, PatchStageState.Running, "작업 폴더 생성 중");
-            Directory.CreateDirectory(extractedRoot);
-            Report(progress, PatchStage.WorkFolder, PatchStageState.Completed, "작업 폴더 준비 완료");
-            log.Report("임시 작업 폴더를 준비했습니다.");
-
-            Report(progress, PatchStage.Extraction, PatchStageState.Running, "원본 파일 추출 중");
-            var extractResult = await ProcessRunner.RunAsync(
-                _exisoPath,
-                new[] { "-q", "-d", extractedRoot, "-x", inputIsoPath },
-                cancellationToken);
-            if (extractResult.ExitCode != 0)
-            {
-                throw new InvalidDataException("ISO 추출에 실패했습니다.");
-            }
-
-            Report(progress, PatchStage.Extraction, PatchStageState.Completed, "XISO 추출 완료");
-            log.Report("ISO에서 파일을 추출했습니다.");
-
-            Report(progress, PatchStage.XexValidation, PatchStageState.Running, "XEX 식별 중");
-            await ValidateGameXexAsync(
-                extractedRoot,
-                xexToolPath,
-                manifest.TitleId,
-                cancellationToken);
-            Report(progress, PatchStage.XexValidation, PatchStageState.Completed, "일본판 XEX 확인 완료");
-            log.Report($"XexTool v{manifest.RequiredXexToolVersion}로 타이틀 ID를 확인했습니다.");
-
-            Report(
-                progress,
-                PatchStage.DeltaPatch,
-                PatchStageState.Running,
-                "원본 해시 확인 중",
-                0,
-                GetPatchFileCount(manifest));
-            var targets = FindPatchTargets(extractedRoot, manifest);
-            await VerifyAndApplyPatchesAsync(
-                targets,
-                manifest,
-                progress,
-                log,
-                cancellationToken);
             var patchFileCount = GetPatchFileCount(manifest);
-            Report(
-                progress,
-                PatchStage.DeltaPatch,
-                PatchStageState.Completed,
-                $"전체 패치 {patchFileCount:N0}개 적용 완료",
-                patchFileCount,
-                patchFileCount);
+            Stage(progress, 28, $"한글 패치 적용 중... (파일 {patchFileCount:N0}개)");
+            var targets = FindPatchTargets(extractRoot, manifest);
+            await VerifyAndApplyPatchesAsync(targets, manifest, progress, cancellationToken);
 
-            Report(progress, PatchStage.Repackaging, PatchStageState.Running, "ISO 재패킹 중");
-            outputStarted = true;
-            var createResult = await ProcessRunner.RunAsync(
-                _exisoPath,
-                new[] { "-q", "-c", extractedRoot, outputIsoPath },
-                cancellationToken);
-            if (createResult.ExitCode != 0 || !File.Exists(outputIsoPath))
+            var outputPaths = new List<string>();
+            if (wantIso || wantGod)
             {
-                throw new IOException("ISO 재패킹에 실패했습니다.");
+                Stage(progress, 80, "패치된 파일로 ISO 생성 중...");
+                await tools.CreateIsoAsync(extractRoot, outputIsoPath, cancellationToken);
+                if (wantIso)
+                {
+                    outputPaths.Add(outputIsoPath);
+                }
             }
 
-            var outputLength = new FileInfo(outputIsoPath).Length;
-            if (outputLength < 1024 * 1024)
+            if (wantGod)
             {
-                throw new IOException("생성된 ISO의 크기가 올바르지 않습니다.");
+                Stage(progress, 88, "ISO를 GOD 형식으로 변환 중...");
+                await tools.CreateGodAsync(outputIsoPath, outputGodDirectory!, cancellationToken);
+                outputPaths.Add(outputGodDirectory!);
             }
 
-            Report(progress, PatchStage.Repackaging, PatchStageState.Completed, "ISO 생성 완료");
-            log.Report($"완료: {outputIsoPath}");
-            return new PatchResult(outputIsoPath, manifest.PatchVersion);
+            if (wantXex)
+            {
+                // 작업 폴더는 결과 폴더와 같은 드라이브에 있으므로 복사 없이 옮겨진다.
+                Stage(progress, 97, "XEX 폴더 저장 중...");
+                Directory.Move(extractRoot, outputXexDirectory!);
+                outputPaths.Add(outputXexDirectory!);
+            }
+
+            Stage(progress, 99, "임시 작업 폴더 정리 중...");
+            DeleteWorkDirectory(workRoot, outputDirectory, workName);
+
+            Stage(progress, 100, "완료: " + string.Join(", ", outputPaths));
+            return new PatchResult(outputPaths, manifest.PatchVersion, patchFileCount);
         }
         catch
         {
-            if (outputStarted)
+            // 중간에 실패하면 이번 실행에서 만든 작업 폴더와 덜 만들어진 결과물을 지우고, 오류는 그대로 알린다.
+            Report(progress, 0, "오류가 발생해 임시 파일을 정리하는 중...");
+            TryCleanUp(() => DeleteWorkDirectory(workRoot, outputDirectory, workName));
+            if (wantIso)
             {
-                TryDeleteCreatedOutput(outputIsoPath);
+                TryCleanUp(() => File.Delete(outputIsoPath));
             }
 
+            TryCleanUp(() => DeleteOutputDirectory(outputGodDirectory));
+            TryCleanUp(() => DeleteOutputDirectory(outputXexDirectory));
             throw;
-        }
-        finally
-        {
-            TryDeleteWorkDirectory(workRoot, workContainer);
         }
     }
 
@@ -278,19 +222,20 @@ internal sealed class PatchEngine
     }
 
     private async Task ValidateGameXexAsync(
-        string extractedRoot,
-        string xexToolPath,
+        string extractRoot,
         string expectedTitleId,
         CancellationToken cancellationToken)
     {
+        // default.xex를 먼저 보고, 없으면 나머지 XEX를 차례로 확인한다.
         var candidates = Directory
-            .EnumerateFiles(extractedRoot, "*", SearchOption.AllDirectories)
-            .Where(path => Path.GetExtension(path).Equals(".xex", StringComparison.OrdinalIgnoreCase));
+            .EnumerateFiles(extractRoot, "*", SearchOption.AllDirectories)
+            .Where(path => Path.GetExtension(path).Equals(".xex", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(path => Path.GetFileName(path).Equals("default.xex", StringComparison.OrdinalIgnoreCase) ? 0 : 1);
 
         foreach (var candidate in candidates)
         {
             var result = await ProcessRunner.RunAsync(
-                xexToolPath,
+                _xexToolPath,
                 new[] { "-x", "t", "-x", "r", candidate },
                 cancellationToken);
             if (result.ExitCode == 0 &&
@@ -339,12 +284,12 @@ internal sealed class PatchEngine
     private async Task VerifyAndApplyPatchesAsync(
         Dictionary<string, string> targets,
         PatchManifest manifest,
-        IProgress<PatchEvent> progress,
-        IProgress<string> log,
+        IProgress<PatchProgress> progress,
         CancellationToken cancellationToken)
     {
         var total = GetPatchFileCount(manifest);
         var completed = 0;
+        var sizes = new CompressionTotals();
 
         foreach (var entry in manifest.TextFiles)
         {
@@ -395,8 +340,9 @@ internal sealed class PatchEngine
                 entry.PathId,
                 cancellationToken);
 
+            await RecompressSgslAsync(targetPath, sizes, cancellationToken);
             completed++;
-            ReportPatchProgress(progress, log, completed, total, "텍스트 적용");
+            ReportPatchProgress(progress, completed, total, "텍스트");
         }
 
         foreach (var entry in manifest.FontMetadataFiles)
@@ -420,8 +366,9 @@ internal sealed class PatchEngine
                 entry.PathId,
                 cancellationToken);
 
+            await RecompressSgslAsync(targetPath, sizes, cancellationToken);
             completed++;
-            ReportPatchProgress(progress, log, completed, total, "글꼴 메타데이터 적용");
+            ReportPatchProgress(progress, completed, total, "글꼴");
         }
 
         foreach (var entry in manifest.ImageDeltas)
@@ -456,10 +403,68 @@ internal sealed class PatchEngine
             }
 
             File.Replace(temporaryPath, targetPath, null);
+            await RecompressSgslAsync(targetPath, sizes, cancellationToken);
             completed++;
-            ReportPatchProgress(progress, log, completed, total, "이미지 델타 적용");
+            ReportPatchProgress(progress, completed, total, "이미지");
+        }
+
+        if (sizes.FileCount > 0)
+        {
+            Stage(
+                progress,
+                78,
+                $"SGSL 압축 완료: 파일 {sizes.FileCount:N0}개, {FormatMegabytes(sizes.Before)} → {FormatMegabytes(sizes.After)}");
         }
     }
+
+    /// <summary>압축으로 줄어든 크기를 로그에 남기기 위한 합계.</summary>
+    private sealed class CompressionTotals
+    {
+        public int FileCount { get; set; }
+
+        public long Before { get; set; }
+
+        public long After { get; set; }
+    }
+
+    /// <summary>
+    /// 패치 결과는 매니페스트 해시와 맞추기 위해 압축 없이(리터럴만) 저장된 SGSL이다.
+    /// 해시 검증이 끝난 파일을 실제로 압축해서 원본 게임 파일과 비슷한 크기로 줄인다.
+    /// 압축 결과는 SgslCodec.Compress 안에서 다시 풀어 원래 내용과 같은지 확인한다.
+    /// </summary>
+    private static async Task RecompressSgslAsync(
+        string path,
+        CompressionTotals totals,
+        CancellationToken cancellationToken)
+    {
+        var stored = await ReadAllBytesAsync(path, cancellationToken);
+        if (!SgslCodec.IsSgsl(stored))
+        {
+            return;
+        }
+
+        var compressed = await Task.Run(
+            () => SgslCodec.Compress(SgslCodec.Decompress(stored)),
+            cancellationToken);
+        if (compressed.Length >= stored.Length)
+        {
+            return;
+        }
+
+        var temporaryPath = path + ".edf3ko.tmp";
+        if (File.Exists(temporaryPath))
+        {
+            File.Delete(temporaryPath);
+        }
+
+        await WriteAllBytesAsync(temporaryPath, compressed, cancellationToken);
+        File.Replace(temporaryPath, path, null);
+        totals.FileCount++;
+        totals.Before += stored.Length;
+        totals.After += compressed.Length;
+    }
+
+    private static string FormatMegabytes(long bytes) => $"{bytes / 1024.0 / 1024.0:N1}MB";
 
     private static async Task VerifySourceAsync(
         string path,
@@ -523,6 +528,28 @@ internal sealed class PatchEngine
             File.WriteAllBytes(path, data);
         }, cancellationToken);
 
+    private static async Task<bool> ToolOutputContainsAsync(
+        string executable,
+        string[] arguments,
+        string expectedText,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(executable))
+        {
+            return false;
+        }
+
+        try
+        {
+            var result = await ProcessRunner.RunAsync(executable, arguments, cancellationToken);
+            return ContainsIgnoreCase(result.CombinedOutput, expectedText);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
     private static string GetRelativePath(string root, string path)
     {
         var fullRoot = Path.GetFullPath(root)
@@ -543,25 +570,15 @@ internal sealed class PatchEngine
     private static bool ContainsIgnoreCase(string source, string value) =>
         source.IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
 
+    // 패치 적용은 전체 진행률의 28%~78% 구간을 쓴다.
     private static void ReportPatchProgress(
-        IProgress<PatchEvent> progress,
-        IProgress<string> log,
+        IProgress<PatchProgress> progress,
         int completed,
         int total,
-        string operation)
+        string kind)
     {
-        Report(
-            progress,
-            PatchStage.DeltaPatch,
-            PatchStageState.Running,
-            $"{operation} 중 ({completed:N0}/{total:N0})",
-            completed,
-            total);
-
-        if (completed == 1 || completed % 10 == 0 || completed == total)
-        {
-            log.Report($"패치 적용 {completed:N0}/{total:N0}");
-        }
+        var percent = 28 + 50 * completed / Math.Max(1, total);
+        Report(progress, percent, $"한글 패치 적용 중... {kind} ({completed:N0}/{total:N0})");
     }
 
     private static IEnumerable<string> EnumeratePathIds(PatchManifest manifest)
@@ -597,86 +614,105 @@ internal sealed class PatchEngine
         return fullPath;
     }
 
-    private static void ValidateInputIso(string isoPath)
+    /// <summary>같은 이름이 이미 있으면 "_2", "_3"...을 붙여 비어 있는 경로를 고른다.</summary>
+    private static string GetAvailablePath(string pathWithoutExtension, string extension)
     {
-        if (!File.Exists(isoPath) ||
-            !Path.GetExtension(isoPath).Equals(".iso", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new FileNotFoundException("일본판 원본 ISO를 선택해 주세요.");
-        }
-
-        if (new FileInfo(isoPath).Length < 1024 * 1024)
-        {
-            throw new InvalidDataException("ISO 파일의 크기가 올바르지 않습니다.");
-        }
-    }
-
-    private static string CreateUniqueOutputPath(string inputIsoPath)
-    {
-        var directory = Path.GetDirectoryName(inputIsoPath)!;
-        var stem = Path.GetFileNameWithoutExtension(inputIsoPath);
-        var baseName = $"{stem}_repacked";
-        var candidate = Path.Combine(directory, baseName + ".iso");
+        var candidate = pathWithoutExtension + extension;
         var suffix = 2;
-
-        while (File.Exists(candidate))
+        while (File.Exists(candidate) || Directory.Exists(candidate))
         {
-            candidate = Path.Combine(directory, $"{baseName}_{suffix}.iso");
+            candidate = $"{pathWithoutExtension}_{suffix}{extension}";
             suffix++;
         }
 
         return candidate;
     }
 
-    private static void TryDeleteCreatedOutput(string outputPath)
+    /// <summary>
+    /// 이번 실행에서 만든 작업 폴더만 지운다.
+    /// 결과 폴더 바로 아래에 있고 이름이 예상한 형식일 때만 지워서, 다른 폴더를 지우는 일이 없게 한다.
+    /// </summary>
+    private static void DeleteWorkDirectory(string workRoot, string outputDirectory, string expectedName)
+    {
+        var workDirectory = new DirectoryInfo(Path.GetFullPath(workRoot));
+        if (!workDirectory.Exists)
+        {
+            return;
+        }
+
+        var parent = workDirectory.Parent;
+        var fullOutputDirectory = new DirectoryInfo(Path.GetFullPath(outputDirectory)).FullName;
+        if (parent is null ||
+            !parent.FullName.Equals(fullOutputDirectory, StringComparison.OrdinalIgnoreCase) ||
+            !IsWorkDirectoryName(workDirectory.Name, expectedName))
+        {
+            throw new InvalidOperationException("임시 작업 폴더 위치가 예상과 달라 삭제하지 않았습니다: " + workDirectory.FullName);
+        }
+
+        EnsureNoReparsePoints(workDirectory.FullName);
+        Directory.Delete(workDirectory.FullName, recursive: true);
+    }
+
+    private static bool IsWorkDirectoryName(string name, string expectedName)
+    {
+        if (name.Equals(expectedName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var prefix = expectedName + "_";
+        return name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+               name.Length > prefix.Length &&
+               name.Substring(prefix.Length).All(char.IsDigit);
+    }
+
+    private static void DeleteOutputDirectory(string? directory)
+    {
+        if (directory is not null && Directory.Exists(directory))
+        {
+            EnsureNoReparsePoints(directory);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // 링크(재분석 지점)를 따라가 엉뚱한 곳을 지우지 않도록, 링크가 있으면 삭제를 멈춘다.
+    private static void EnsureNoReparsePoints(string directoryPath)
+    {
+        if ((File.GetAttributes(directoryPath) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new IOException("폴더에 링크(재분석 지점)가 있어 안전하게 삭제할 수 없습니다: " + directoryPath);
+        }
+
+        foreach (var entry in Directory.GetFileSystemEntries(directoryPath))
+        {
+            var attributes = File.GetAttributes(entry);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new IOException("폴더에 링크(재분석 지점)가 있어 안전하게 삭제할 수 없습니다: " + entry);
+            }
+
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                EnsureNoReparsePoints(entry);
+            }
+        }
+    }
+
+    // 정리 중에 생긴 오류가 원래 오류를 가리지 않도록 삼킨다.
+    private static void TryCleanUp(Action cleanUp)
     {
         try
         {
-            if (File.Exists(outputPath))
-            {
-                File.Delete(outputPath);
-            }
+            cleanUp();
         }
         catch
         {
-            // A partial output is reported in the error log if it cannot be removed.
         }
     }
 
-    private static void TryDeleteWorkDirectory(string workRoot, string workContainer)
-    {
-        try
-        {
-            var fullWorkRoot = Path.GetFullPath(workRoot);
-            var fullContainer = Path.GetFullPath(workContainer);
-            if (fullWorkRoot.StartsWith(
-                    fullContainer + Path.DirectorySeparatorChar,
-                    StringComparison.OrdinalIgnoreCase) &&
-                Directory.Exists(fullWorkRoot))
-            {
-                Directory.Delete(fullWorkRoot, recursive: true);
-            }
+    private static void Stage(IProgress<PatchProgress> progress, int percent, string message) =>
+        progress.Report(new PatchProgress(percent, message, true));
 
-            if (Directory.Exists(fullContainer) &&
-                !Directory.EnumerateFileSystemEntries(fullContainer).Any())
-            {
-                Directory.Delete(fullContainer);
-            }
-        }
-        catch
-        {
-            // Cleanup is best effort; patch result validation has already completed.
-        }
-    }
-
-    private static void Report(
-        IProgress<PatchEvent> progress,
-        PatchStage stage,
-        PatchStageState state,
-        string message,
-        int? current = null,
-        int? total = null)
-    {
-        progress.Report(new PatchEvent(stage, state, message, current, total));
-    }
+    private static void Report(IProgress<PatchProgress> progress, int percent, string message) =>
+        progress.Report(new PatchProgress(percent, message, false));
 }

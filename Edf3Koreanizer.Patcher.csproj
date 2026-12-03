@@ -10,6 +10,9 @@
     <AssemblyName>EDF3KoreanPatcher</AssemblyName>
     <RootNamespace>Edf3Koreanizer.Patcher</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+    <!-- 빌드할 때마다 그날 날짜(YYMMDD)를 버전으로 넣는다. 화면 제목 옆에 "v" + 이 값으로 표시된다. -->
+    <InformationalVersion>$([System.DateTime]::Now.ToString('yyMMdd'))</InformationalVersion>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
@@ -24,12 +27,29 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 배포 페이지와 같은 엑스박스 버튼 그림. -->
+    <EmbeddedResource Include="Resources\btn-a.png" LogicalName="Edf3Koreanizer.Patcher.btn-a.png" />
+    <EmbeddedResource Include="Resources\btn-y.png" LogicalName="Edf3Koreanizer.Patcher.btn-y.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="Assets\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
-    <Content Include="README.txt" Condition="Exists('README.txt')">
+    <!-- 배포 폴더에 함께 넣는 안내 문서: 사용 설명서, 라이선스, 서드 파티 고지. -->
+    <Content Include="README.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
+    <Content Include="LICENSE" Link="LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
+    <Content Include="docs\THIRD_PARTY_NOTICES.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <ExcludeFromSingleFile>true</ExcludeFromSingleFile>

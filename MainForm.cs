@@ -1,284 +1,324 @@
+using System.Diagnostics;
 using System.Drawing;
 
 namespace Edf3Koreanizer.Patcher;
 
 internal sealed class MainForm : Form
 {
-    private static readonly Color Navy = Color.FromArgb(30, 52, 94);
-    private static readonly Color MutedBlue = Color.FromArgb(93, 112, 151);
-    private static readonly Color SuccessGreen = Color.FromArgb(27, 126, 72);
-    private static readonly Color ErrorRed = Color.FromArgb(210, 48, 35);
+    private const string HomePageUrl = "https://rnrmfdlapdlf.github.io/xbox360-earth-defence-force-3-korean-patcher/";
 
     private readonly PatchEngine _engine = new();
-    private readonly Dictionary<PatchStage, Label> _stageValues = new();
-    private readonly Panel _dropPanel = new();
-    private readonly Label _dropTitle = new();
-    private readonly Label _isoRequirement = new();
-    private readonly Label _xexRequirement = new();
-    private readonly Button _startButton = new();
-    private readonly ProgressBar _progressBar = new();
-    private readonly TextBox _logBox = new();
 
-    private CancellationTokenSource? _patchCancellation;
-    private string? _selectedIsoPath;
-    private string? _selectedXexToolPath;
-    private bool _internalEnvironmentReady;
-    private bool _xexToolReady;
+    private Control _dropPanel = null!;
+    private Label _sourceStatusLabel = null!;
+    private Label _dataStatusLabel = null!;
+    private ThemedCheckBox _outputIsoCheckBox = null!;
+    private ThemedCheckBox _outputGodCheckBox = null!;
+    private ThemedCheckBox _outputXexCheckBox = null!;
+    private PadButton _patchButton = null!;
+    private ThemedProgressBar _progressBar = null!;
+    private TextBox _logBox = null!;
+
+    private GameSource? _selectedSource;
+    private bool _environmentReady;
     private bool _isPatching;
-    private PatchStage? _activeStage;
+    private CancellationTokenSource? _patchCancellation;
 
     public MainForm()
     {
+        UiTheme.LoadTitleFont(Path.Combine(_engine.AssetRoot, "Fonts", "title_Medium.ttf"));
+
         Text = "지구방위군 3 한글 패치";
+        Font = new Font("Malgun Gothic", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        BackColor = UiTheme.Navy;
+        ForeColor = UiTheme.Text;
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(960, 500);
-        MinimumSize = new Size(870, 480);
-        Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
-        BackColor = Color.FromArgb(249, 250, 252);
+        ClientSize = new Size(880, 560);
+        MinimumSize = new Size(820, 560);
         AllowDrop = true;
 
-        BuildLayout();
-        ResetProgressDisplay();
-
-        DragEnter += HandleDragEnter;
-        DragDrop += HandleDragDrop;
-        Shown += HandleShown;
-        FormClosing += HandleFormClosing;
-    }
-
-    private void BuildLayout()
-    {
         var root = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(18),
             ColumnCount = 2,
             RowCount = 3,
+            Dock = DockStyle.Fill,
+            Padding = new Padding(16, 14, 16, 14),
             BackColor = BackColor
         };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60F));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 330F));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 18F));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-        Controls.Add(root);
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 132F));
 
-        BuildDropPanel();
-        _dropPanel.Margin = new Padding(0, 0, 12, 10);
+        _dropPanel = BuildDropPanel();
         root.Controls.Add(_dropPanel, 0, 0);
+        root.Controls.Add(BuildRightColumn(), 1, 0);
 
-        var statusPanel = BuildStatusPanel();
-        statusPanel.Margin = new Padding(12, 0, 0, 10);
-        root.Controls.Add(statusPanel, 1, 0);
-
-        _progressBar.Dock = DockStyle.Fill;
-        _progressBar.Margin = new Padding(0, 0, 0, 4);
-        _progressBar.Style = ProgressBarStyle.Continuous;
-        _progressBar.Minimum = 0;
-        _progressBar.Maximum = 100;
+        _progressBar = new ThemedProgressBar
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 2, 0, 4)
+        };
         root.Controls.Add(_progressBar, 0, 1);
         root.SetColumnSpan(_progressBar, 2);
 
-        _logBox.Dock = DockStyle.Fill;
-        _logBox.Margin = new Padding(2, 6, 2, 0);
-        _logBox.Multiline = true;
-        _logBox.ReadOnly = true;
-        _logBox.ScrollBars = ScrollBars.Vertical;
-        _logBox.BackColor = Color.White;
-        _logBox.BorderStyle = BorderStyle.FixedSingle;
-        _logBox.Font = new Font("Consolas", 9F, FontStyle.Regular, GraphicsUnit.Point);
-        _logBox.Text = "대기 중";
-        root.Controls.Add(_logBox, 0, 2);
-        root.SetColumnSpan(_logBox, 2);
-    }
-
-    private void BuildDropPanel()
-    {
-        _dropPanel.Dock = DockStyle.Fill;
-        _dropPanel.BorderStyle = BorderStyle.FixedSingle;
-        _dropPanel.BackColor = Color.White;
-        _dropPanel.AllowDrop = true;
-        _dropPanel.Cursor = Cursors.Hand;
-        _dropPanel.Click += (_, _) => SelectInputFiles();
-        _dropPanel.DragEnter += HandleDragEnter;
-        _dropPanel.DragDrop += HandleDragDrop;
-        _dropPanel.Resize += (_, _) => LayoutDropPanelContents();
-
-        _dropTitle.AutoSize = false;
-        _dropTitle.Location = new Point(24, 52);
-        _dropTitle.Size = new Size(318, 58);
-        _dropTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-        _dropTitle.Text = "ISO 및 관련 파일을 여기에 드래그 & 드롭\r\n또는 클릭해서 파일 선택";
-        _dropTitle.TextAlign = ContentAlignment.MiddleCenter;
-        _dropTitle.Font = new Font(Font, FontStyle.Bold);
-        _dropTitle.ForeColor = Navy;
-        _dropTitle.Cursor = Cursors.Hand;
-        _dropTitle.Click += (_, _) => SelectInputFiles();
-        _dropPanel.Controls.Add(_dropTitle);
-
-        ConfigureRequirementLabel(
-            _isoRequirement,
-            30,
-            148,
-            "❌ (필수) 지구방위군 3 일본판 원본 ISO",
-            ErrorRed);
-        _isoRequirement.TextAlign = ContentAlignment.MiddleLeft;
-        ConfigureRequirementLabel(
-            _xexRequirement,
-            30,
-            195,
-            "… (필수) xextool.exe 6.3 검사 중",
-            MutedBlue);
-
-        LayoutDropPanelContents();
-    }
-
-    private Panel BuildStatusPanel()
-    {
-        var panel = new Panel
+        var logPanel = new NotesPanel { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        _logBox = new TextBox
         {
             Dock = DockStyle.Fill,
-            BackColor = BackColor
+            BorderStyle = BorderStyle.None,
+            BackColor = UiTheme.Navy2,
+            ForeColor = UiTheme.Text,
+            ReadOnly = true,
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical,
+            WordWrap = false,
+            Text = "원본 게임(ISO 파일 / XEX 폴더 / GOD 폴더)을 넣고 [한글 패치] 버튼을 눌러 주세요."
         };
+        logPanel.Controls.Add(_logBox);
+        root.Controls.Add(logPanel, 0, 2);
+        root.SetColumnSpan(logPanel, 2);
 
-        var title = new Label
+        // Dock 순서: 위쪽 막대를 먼저 붙이고, 본문(Fill)은 맨 앞으로 가져와 남은 공간을 채운다.
+        Controls.Add(BuildTopBar());
+        Controls.Add(root);
+        root.BringToFront();
+
+        // 모든 체크박스를 만든 뒤에 연결해야, 기본값을 넣을 때 아직 없는 컨트롤을 건드리지 않는다.
+        foreach (var checkBox in new[] { _outputIsoCheckBox, _outputGodCheckBox, _outputXexCheckBox })
         {
-            AutoSize = true,
-            Location = new Point(0, 12),
-            Text = "진행 상태",
-            Font = new Font(Font.FontFamily, 11F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(20, 26, 38)
-        };
-        panel.Controls.Add(title);
-
-        var stageNames = new Dictionary<PatchStage, string>
-        {
-            [PatchStage.IsoValidation] = "ISO 확인",
-            [PatchStage.WorkFolder] = "작업 폴더 준비",
-            [PatchStage.Extraction] = "XISO 추출",
-            [PatchStage.XexValidation] = "XEX 확인",
-            [PatchStage.DeltaPatch] = "전체 한글 패치 적용",
-            [PatchStage.Repackaging] = "ISO 재패킹"
-        };
-
-        var y = 63;
-        foreach (var stageName in stageNames)
-        {
-            var stage = stageName.Key;
-            var name = stageName.Value;
-            var nameLabel = new Label
-            {
-                AutoSize = true,
-                Location = new Point(0, y),
-                Text = name,
-                ForeColor = MutedBlue
-            };
-            panel.Controls.Add(nameLabel);
-
-            var valueLabel = new Label
-            {
-                AutoSize = false,
-                Location = new Point(285, y - 2),
-                Size = new Size(82, 22),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Text = "대기",
-                TextAlign = ContentAlignment.MiddleLeft,
-                ForeColor = MutedBlue
-            };
-            panel.Controls.Add(valueLabel);
-            _stageValues.Add(stage, valueLabel);
-            y += 38;
+            checkBox.CheckedChanged += (_, _) => UpdateControls();
         }
 
-        _startButton.Size = new Size(140, 58);
-        _startButton.Location = new Point(382, 128);
-        _startButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _startButton.Text = "패치 시작";
-        _startButton.Font = new Font(Font.FontFamily, 11F, FontStyle.Regular);
-        _startButton.ForeColor = Navy;
-        _startButton.Enabled = false;
-        _startButton.Click += HandleStartClick;
-        panel.Controls.Add(_startButton);
+        DragEnter += OnDragEnter;
+        DragDrop += OnDragDrop;
+        Shown += async (_, _) => await CheckEnvironmentAsync();
+        FormClosing += OnFormClosing;
+        UpdateControls();
+    }
 
-        panel.Resize += (_, _) =>
+    private Control BuildTopBar()
+    {
+        var bar = new Panel
         {
-            _startButton.Left = Math.Max(375, panel.ClientSize.Width - _startButton.Width - 2);
-            foreach (var value in _stageValues.Values)
-            {
-                value.Left = Math.Max(278, _startButton.Left - 97);
-            }
+            Dock = DockStyle.Top,
+            Height = 56,
+            BackColor = UiTheme.Navy,
+            Padding = new Padding(18, 0, 16, 2)
+        };
+        bar.Paint += (_, e) =>
+        {
+            using var line = new SolidBrush(UiTheme.Steel2);
+            e.Graphics.FillRectangle(line, 0, bar.Height - 2, bar.Width, 2);
         };
 
+        var brandTitle = new BrandTitle("지구방위군 3 한글패치", " v" + Application.ProductVersion)
+        {
+            Dock = DockStyle.Left,
+            Width = 420,
+            BackColor = bar.BackColor
+        };
+        bar.Controls.Add(brandTitle);
+
+        var homePageButton = new PadButton("배포 사이트", UiTheme.LoadEmbeddedImage("btn-y.png"), 11F)
+        {
+            Size = new Size(150, 40),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right
+        };
+        homePageButton.Click += OnHomePageButtonClick;
+        bar.Controls.Add(homePageButton);
+        bar.Resize += (_, _) => homePageButton.Location = new Point(
+            bar.ClientSize.Width - bar.Padding.Right - homePageButton.Width,
+            (bar.ClientSize.Height - bar.Padding.Bottom - homePageButton.Height) / 2);
+
+        return bar;
+    }
+
+    private Control BuildDropPanel()
+    {
+        var panel = new GridPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 14, 12),
+            Cursor = Cursors.Hand
+        };
+
+        var inner = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 5,
+            Dock = DockStyle.Fill,
+            BackColor = Color.Transparent
+        };
+        inner.RowStyles.Add(new RowStyle(SizeType.Absolute, 10F));
+        inner.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        inner.RowStyles.Add(new RowStyle(SizeType.Absolute, 10F));
+        inner.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+        inner.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+        panel.Controls.Add(inner);
+        panel.Controls.Add(new BrassTitle("원본 게임"));
+
+        var dropZone = new DropZone(
+            "게임 파일을 여기에 드래그 & 드롭",
+            "ISO 파일 · XEX 폴더 · GOD 폴더 지원 (클릭해서 파일 선택)")
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+        inner.Controls.Add(dropZone, 0, 1);
+
+        _sourceStatusLabel = CreateStatusLabel();
+        inner.Controls.Add(_sourceStatusLabel, 0, 3);
+
+        _dataStatusLabel = CreateStatusLabel();
+        _dataStatusLabel.Text = "… 패치 데이터 확인 중";
+        _dataStatusLabel.ForeColor = UiTheme.SubText;
+        inner.Controls.Add(_dataStatusLabel, 0, 4);
+
+        AttachDropHandlers(panel);
         return panel;
     }
 
-    private void ConfigureRequirementLabel(
-        Label label,
-        int x,
-        int y,
-        string text,
-        Color color)
+    private Control BuildRightColumn()
     {
-        label.AutoSize = false;
-        label.Location = new Point(x, y);
-        label.Size = new Size(310, 24);
-        label.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-        label.Text = text;
-        label.ForeColor = color;
-        _dropPanel.Controls.Add(label);
+        var column = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 2,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 12),
+            BackColor = BackColor
+        };
+        column.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        column.RowStyles.Add(new RowStyle(SizeType.Absolute, 74F));
+
+        var optionsPanel = new GridPanel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 12) };
+        var layout = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 6,
+            Dock = DockStyle.Fill,
+            BackColor = Color.Transparent
+        };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 8F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        optionsPanel.Controls.Add(layout);
+        optionsPanel.Controls.Add(new BrassTitle("출력 형식"));
+
+        layout.Controls.Add(
+            new SubHeading("여러 개를 함께 고를 수 있습니다") { Dock = DockStyle.Fill, Margin = new Padding(0) },
+            0,
+            1);
+
+        // 출력 형식은 여러 개를 함께 고를 수 있다.
+        _outputIsoCheckBox = CreateOutputCheckBox("ISO 파일");
+        _outputIsoCheckBox.Checked = true;
+        layout.Controls.Add(_outputIsoCheckBox, 0, 2);
+
+        _outputGodCheckBox = CreateOutputCheckBox("GOD (Games on Demand)");
+        layout.Controls.Add(_outputGodCheckBox, 0, 3);
+
+        _outputXexCheckBox = CreateOutputCheckBox("XEX (폴더 추출형)");
+        layout.Controls.Add(_outputXexCheckBox, 0, 4);
+
+        column.Controls.Add(optionsPanel, 0, 0);
+
+        _patchButton = new PadButton("한글 패치", UiTheme.LoadEmbeddedImage("btn-a.png"), 15F)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+        _patchButton.Click += OnPatchButtonClick;
+        column.Controls.Add(_patchButton, 0, 1);
+
+        return column;
     }
 
-    private void LayoutDropPanelContents()
+    private ThemedCheckBox CreateOutputCheckBox(string text)
     {
-        var contentWidth = Math.Max(180, _dropPanel.ClientSize.Width - 32);
-        _dropTitle.SetBounds(16, 52, contentWidth, 58);
-        _isoRequirement.SetBounds(30, 148, Math.Max(160, _dropPanel.ClientSize.Width - 60), 24);
-        _xexRequirement.SetBounds(30, 195, Math.Max(160, _dropPanel.ClientSize.Width - 60), 24);
+        var checkBox = new ThemedCheckBox(text)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(2, 0, 0, 0)
+        };
+        return checkBox;
     }
 
-    private async void HandleShown(object? sender, EventArgs e)
+    private Label CreateStatusLabel() =>
+        new()
+        {
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            UseMnemonic = false,
+            Font = new Font(Font.FontFamily, 9.5F, FontStyle.Bold, GraphicsUnit.Point),
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+
+    private void AttachDropHandlers(Control control)
     {
-        await CheckEnvironmentAsync();
+        control.AllowDrop = true;
+        control.Click += OnDropPanelClick;
+        control.DragEnter += OnDragEnter;
+        control.DragDrop += OnDragDrop;
+        foreach (Control child in control.Controls)
+        {
+            AttachDropHandlers(child);
+        }
     }
 
     private async Task CheckEnvironmentAsync()
     {
         try
         {
-            var result = await _engine.ValidateEnvironmentAsync(_selectedXexToolPath);
-            _xexRequirement.Text = result.XexToolValid
-                ? "✓ (필수) xextool.exe 6.3"
-                : "❌ (필수) xextool.exe 6.3";
-            _xexRequirement.ForeColor = result.XexToolValid ? SuccessGreen : ErrorRed;
-            _xexToolReady = result.XexToolValid;
-            _internalEnvironmentReady = result.ExisoValid && result.PackageValid;
-
-            if (_selectedXexToolPath is not null && !result.XexToolValid)
+            var result = await _engine.ValidateEnvironmentAsync();
+            _environmentReady = result.IsValid;
+            if (result.IsValid)
             {
-                AppendLog("xextool.exe 6.3 확인 실패");
+                _dataStatusLabel.Text = $"✅ 패치 데이터 · 도구 준비됨  —  파일 {result.PatchFileCount:N0}개";
+                _dataStatusLabel.ForeColor = UiTheme.Radar;
             }
-
-            if (!result.ExisoValid)
+            else
             {
-                AppendLog("내부 ISO 도구 검사 실패");
-            }
-
-            if (!result.PackageValid)
-            {
-                AppendLog("내부 패치 데이터 검사 실패");
+                _dataStatusLabel.Text = "❌ 패치 데이터 · 도구 확인 실패 (로그 참고)";
+                _dataStatusLabel.ForeColor = UiTheme.Alert;
+                foreach (var problem in result.Problems)
+                {
+                    AppendLog("오류: " + problem);
+                }
             }
         }
         catch (Exception exception)
         {
-            _xexToolReady = false;
-            _internalEnvironmentReady = false;
-            AppendLog("환경 검사 실패: " + exception.Message);
+            _environmentReady = false;
+            _dataStatusLabel.Text = "❌ 패치 데이터 · 도구 확인 실패 (로그 참고)";
+            _dataStatusLabel.ForeColor = UiTheme.Alert;
+            AppendLog("오류: 환경 검사 실패 - " + exception.Message);
         }
 
-        UpdateStartButton();
+        UpdateControls();
     }
 
-    private async void SelectInputFiles()
+    private void OnHomePageButtonClick(object? sender, EventArgs e)
+    {
+        try
+        {
+            Process.Start(HomePageUrl);
+        }
+        catch (Exception exception)
+        {
+            AppendLog("배포 사이트를 열 수 없습니다: " + HomePageUrl + " - " + exception.Message);
+        }
+    }
+
+    private void OnDropPanelClick(object? sender, EventArgs e)
     {
         if (_isPatching)
         {
@@ -287,254 +327,189 @@ internal sealed class MainForm : Form
 
         using var dialog = new OpenFileDialog
         {
-            Title = "원본 ISO 및 xextool.exe 6.3 선택",
-            Filter = "패치 입력 파일 (*.iso;*.exe)|*.iso;*.exe|모든 파일 (*.*)|*.*",
-            CheckFileExists = true,
-            Multiselect = true
+            Title = "원본 게임 선택 (ISO 파일 / XEX는 default.xex / GOD는 헤더 파일)",
+            Filter = "지원 파일 (*.iso; default.xex; GOD 헤더)|*.iso;default.xex;*.|ISO 파일 (*.iso)|*.iso|XEX (default.xex)|default.xex|모든 파일 (*.*)|*.*",
+            CheckFileExists = true
         };
 
         if (dialog.ShowDialog(this) == DialogResult.OK)
         {
-            await SetSelectedFilesAsync(dialog.FileNames);
+            SelectSource(new[] { dialog.FileName });
         }
     }
 
-    private void HandleDragEnter(object? sender, DragEventArgs e)
+    private void OnDragEnter(object? sender, DragEventArgs e)
     {
-        if (!_isPatching &&
-            e.Data?.GetDataPresent(DataFormats.FileDrop) == true &&
-            e.Data.GetData(DataFormats.FileDrop) is string[] files &&
-            files.Length is >= 1 and <= 2 &&
-            files.All(IsSupportedInput))
-        {
-            e.Effect = DragDropEffects.Copy;
-        }
-        else
-        {
-            e.Effect = DragDropEffects.None;
-        }
+        e.Effect = !_isPatching && HasSupportedSource(GetDroppedPaths(e))
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
     }
 
-    private async void HandleDragDrop(object? sender, DragEventArgs e)
+    private void OnDragDrop(object? sender, DragEventArgs e)
     {
-        if (e.Data?.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files)
+        var paths = GetDroppedPaths(e);
+        if (_isPatching || paths is null)
         {
-            await SetSelectedFilesAsync(files);
-        }
-    }
-
-    private async Task SetSelectedFilesAsync(IEnumerable<string> paths)
-    {
-        var accepted = 0;
-        var xexToolChanged = false;
-
-        foreach (var path in paths)
-        {
-            if (!File.Exists(path))
-            {
-                continue;
-            }
-
-            if (Path.GetExtension(path).Equals(".iso", StringComparison.OrdinalIgnoreCase))
-            {
-                _selectedIsoPath = Path.GetFullPath(path);
-                _isoRequirement.Text = "✓ (필수) 원본 ISO 선택됨";
-                _isoRequirement.ForeColor = SuccessGreen;
-                AppendLog("ISO 선택: " + Path.GetFileName(_selectedIsoPath));
-                accepted++;
-            }
-            else if (IsXexTool(path))
-            {
-                _selectedXexToolPath = Path.GetFullPath(path);
-                _xexRequirement.Text = "… (필수) xextool.exe 6.3 검사 중";
-                _xexRequirement.ForeColor = MutedBlue;
-                AppendLog("xextool.exe 선택됨");
-                accepted++;
-                xexToolChanged = true;
-            }
-        }
-
-        if (accepted == 0)
-        {
-            MessageBox.Show(
-                this,
-                "원본 ISO 또는 xextool.exe를 선택해 주세요.",
-                Text,
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
             return;
         }
 
-        if (xexToolChanged)
-        {
-            await CheckEnvironmentAsync();
-        }
-        else
-        {
-            UpdateStartButton();
-        }
+        SelectSource(paths);
     }
 
-    private async void HandleStartClick(object? sender, EventArgs e)
+    private static string[]? GetDroppedPaths(DragEventArgs e) =>
+        e.Data?.GetDataPresent(DataFormats.FileDrop) == true
+            ? e.Data.GetData(DataFormats.FileDrop) as string[]
+            : null;
+
+    private static bool HasSupportedSource(string[]? paths) =>
+        paths is not null && paths.Any(path => GameSource.TryDetect(path) is not null);
+
+    private void SelectSource(IEnumerable<string> paths)
     {
-        if (_selectedIsoPath is null ||
-            _selectedXexToolPath is null ||
-            !_internalEnvironmentReady ||
-            !_xexToolReady ||
-            _isPatching)
+        var source = paths.Select(GameSource.TryDetect).FirstOrDefault(found => found is not null);
+        if (source is null)
+        {
+            SetLog("지원하는 원본 게임(ISO 파일 / XEX 폴더 / GOD 폴더)을 넣어 주세요.");
+            return;
+        }
+
+        _selectedSource = source;
+        _progressBar.Value = 0;
+        SetLog($"원본 게임 [{source.KindLabel}] 준비됨: {source.Path}");
+        UpdateControls();
+    }
+
+    private async void OnPatchButtonClick(object? sender, EventArgs e)
+    {
+        var source = _selectedSource;
+        var outputs = GetSelectedOutputs();
+        if (_isPatching || source is null || !source.Exists() || !_environmentReady || outputs == OutputFormats.None)
         {
             return;
         }
 
         _isPatching = true;
-        _activeStage = null;
         _patchCancellation = new CancellationTokenSource();
-        _startButton.Enabled = false;
-        _dropPanel.Enabled = false;
-        ResetProgressDisplay();
-        _logBox.Clear();
-        AppendLog("전체 한글 패치를 시작합니다.");
+        UpdateControls();
+        _progressBar.Value = 0;
+        SetLog("패치 실행 중...");
 
-        var progress = new Progress<PatchEvent>(HandlePatchEvent);
-        var log = new Progress<string>(AppendLog);
+        var progress = new Progress<PatchProgress>(update =>
+        {
+            _progressBar.Value = update.Percent;
+            if (update.AppendToLog)
+            {
+                AppendLog(update.Message);
+            }
+        });
 
         try
         {
-            var result = await _engine.RunAsync(
-                _selectedIsoPath,
-                _selectedXexToolPath,
-                progress,
-                log,
-                _patchCancellation.Token);
-            _progressBar.Style = ProgressBarStyle.Continuous;
+            var result = await _engine.RunAsync(source, outputs, progress, _patchCancellation.Token);
             _progressBar.Value = 100;
             MessageBox.Show(
                 this,
-                $"한글 패치가 완료되었습니다.\r\n\r\n{result.OutputIsoPath}",
+                "한글 패치가 완료되었습니다." + Environment.NewLine + Environment.NewLine +
+                string.Join(Environment.NewLine, result.OutputPaths),
                 "패치 완료",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
         }
         catch (OperationCanceledException)
         {
-            MarkActiveStageFailed();
+            _progressBar.Value = 0;
             AppendLog("사용자가 작업을 취소했습니다.");
         }
         catch (Exception exception)
         {
-            MarkActiveStageFailed();
+            _progressBar.Value = 0;
             AppendLog("오류: " + exception.Message);
-            MessageBox.Show(
-                this,
-                exception.Message,
-                "패치 실패",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
+            if (exception is InvalidDataException)
+            {
+                AppendLog("패치하지 않은 지구방위군 3 일본판 원본 게임(ISO 파일 / XEX 폴더 / GOD 폴더)을 넣어 주세요.");
+            }
+
+            MessageBox.Show(this, exception.Message, "패치 실패", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
             _patchCancellation.Dispose();
             _patchCancellation = null;
             _isPatching = false;
-            _dropPanel.Enabled = true;
-            UpdateStartButton();
+            UpdateControls();
         }
     }
 
-    private void HandlePatchEvent(PatchEvent patchEvent)
+    private OutputFormats GetSelectedOutputs()
     {
-        _activeStage = patchEvent.Stage;
-        var label = _stageValues[patchEvent.Stage];
-        label.Text = patchEvent.State switch
+        var outputs = OutputFormats.None;
+        if (_outputIsoCheckBox.Checked)
         {
-            PatchStageState.Waiting => "대기",
-            PatchStageState.Running => "진행 중",
-            PatchStageState.Completed => "완료",
-            PatchStageState.Failed => "실패",
-            _ => "대기"
-        };
-        label.ForeColor = patchEvent.State switch
-        {
-            PatchStageState.Completed => SuccessGreen,
-            PatchStageState.Failed => ErrorRed,
-            PatchStageState.Running => Navy,
-            _ => MutedBlue
-        };
-
-        if (patchEvent.Current.HasValue && patchEvent.Total is > 0)
-        {
-            _progressBar.Style = ProgressBarStyle.Continuous;
-            var percentage = patchEvent.Current.Value * 100 / patchEvent.Total.Value;
-            _progressBar.Value = Math.Max(0, Math.Min(100, percentage));
-        }
-        else if (patchEvent.State == PatchStageState.Running)
-        {
-            _progressBar.Style = ProgressBarStyle.Marquee;
-            _progressBar.MarqueeAnimationSpeed = 28;
+            outputs |= OutputFormats.Iso;
         }
 
-        if (patchEvent.State == PatchStageState.Running &&
-            (!patchEvent.Current.HasValue || patchEvent.Current is 0))
+        if (_outputGodCheckBox.Checked)
         {
-            AppendLog(patchEvent.Message);
+            outputs |= OutputFormats.God;
         }
+
+        if (_outputXexCheckBox.Checked)
+        {
+            outputs |= OutputFormats.Xex;
+        }
+
+        return outputs;
     }
 
-    private void ResetProgressDisplay()
+    private void UpdateControls()
     {
-        foreach (var label in _stageValues.Values)
+        if (_selectedSource is not null && _selectedSource.Exists())
         {
-            label.Text = "대기";
-            label.ForeColor = MutedBlue;
+            _sourceStatusLabel.Text = $"✅ 원본 게임 [{_selectedSource.KindLabel}]  —  {_selectedSource.DisplayName}";
+            _sourceStatusLabel.ForeColor = UiTheme.Radar;
+        }
+        else
+        {
+            _sourceStatusLabel.Text = "❌ (필수) 지구방위군 3 일본판 원본 게임 (ISO / XEX / GOD)";
+            _sourceStatusLabel.ForeColor = UiTheme.Alert;
         }
 
-        _progressBar.Style = ProgressBarStyle.Continuous;
-        _progressBar.Value = 0;
+        _dropPanel.Enabled = !_isPatching;
+        _outputIsoCheckBox.Enabled = !_isPatching;
+        _outputGodCheckBox.Enabled = !_isPatching;
+        _outputXexCheckBox.Enabled = !_isPatching;
+        _patchButton.Enabled = !_isPatching &&
+                               _environmentReady &&
+                               _selectedSource is not null &&
+                               _selectedSource.Exists() &&
+                               GetSelectedOutputs() != OutputFormats.None;
     }
 
-    private void MarkActiveStageFailed()
+    private void SetLog(string message)
     {
-        if (_activeStage.HasValue)
-        {
-            var label = _stageValues[_activeStage.Value];
-            label.Text = "실패";
-            label.ForeColor = ErrorRed;
-        }
-
-        _progressBar.Style = ProgressBarStyle.Continuous;
+        _logBox.Text = message;
+        _logBox.SelectionStart = _logBox.TextLength;
+        _logBox.ScrollToCaret();
     }
 
     private void AppendLog(string message)
     {
-        var line = $"[{DateTime.Now:HH:mm:ss}] {message}";
+        if (string.IsNullOrEmpty(message))
+        {
+            return;
+        }
+
         if (_logBox.TextLength > 0)
         {
             _logBox.AppendText(Environment.NewLine);
         }
 
-        _logBox.AppendText(line);
+        _logBox.AppendText(message);
         _logBox.SelectionStart = _logBox.TextLength;
         _logBox.ScrollToCaret();
     }
 
-    private void UpdateStartButton()
-    {
-        _startButton.Enabled = !_isPatching &&
-                               _internalEnvironmentReady &&
-                               _xexToolReady &&
-                               _selectedIsoPath is not null &&
-                               _selectedXexToolPath is not null;
-    }
-
-    private static bool IsSupportedInput(string path) =>
-        File.Exists(path) &&
-        (Path.GetExtension(path).Equals(".iso", StringComparison.OrdinalIgnoreCase) ||
-         IsXexTool(path));
-
-    private static bool IsXexTool(string path) =>
-        Path.GetFileName(path).Equals("xextool.exe", StringComparison.OrdinalIgnoreCase);
-
-    private void HandleFormClosing(object? sender, FormClosingEventArgs e)
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         if (!_isPatching)
         {
@@ -550,7 +525,7 @@ internal sealed class MainForm : Form
         if (answer == DialogResult.Yes)
         {
             _patchCancellation?.Cancel();
-            AppendLog("취소 요청을 전송했습니다.");
+            AppendLog("취소 요청을 보냈습니다. 정리가 끝나면 창을 닫을 수 있습니다.");
         }
 
         e.Cancel = true;

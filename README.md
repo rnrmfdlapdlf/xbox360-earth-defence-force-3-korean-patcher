@@ -1,6 +1,6 @@
 # 지구방위군3 한글 패치 프로그램
 
-Xbox 360 일본판 `지구방위군3` ISO에 현재 확정된 한글 패치(AI 번역)를 적용하고 새 ISO로 재패킹하는 프로그램입니다.
+Xbox 360 일본판 `지구방위군3`에 현재 확정된 한글 패치(AI 번역)를 적용하는 프로그램입니다.
 
 ## 샘플
 
@@ -14,10 +14,17 @@ Xbox 360 일본판 `지구방위군3` ISO에 현재 확정된 한글 패치(AI �
 
 ## 사용법
 
-1. 일본판 ISO를 창에 드래그하거나 클릭해서 선택합니다.
-2. **[xextool.exe](https://digiex.net/threads/xextool-6-3-download.9523/)** 를 창에 드래그허가나 클릭하여 선택합니다.
-3. `패치 시작`을 누릅니다.
-4. 완료된 ISO는 원본과 같은 폴더에 `<원본 파일명>_repacked.iso`로 저장됩니다.
+1. 프로그램을 실행합니다.
+2. 일본판 원본 게임을 창에 드래그하거나, 창을 클릭해서 선택합니다.
+   * ISO 파일
+   * XEX 폴더 (`default.xex`가 있는 폴더, 또는 `default.xex` 파일)
+   * GOD 폴더 (GOD 폴더 또는 그 안의 헤더 파일)
+3. 출력 형식을 고릅니다. 여러 개를 함께 고를 수 있습니다.
+   * ISO 파일 → `<원본 이름>_repacked.iso`
+   * GOD (Games on Demand) → `<원본 이름>_GOD` 폴더
+   * XEX (폴더 추출형) → `<원본 이름>_XEX` 폴더
+4. `한글 패치` 버튼을 누릅니다.
+5. 결과물은 원본과 같은 폴더에 저장됩니다. 같은 이름이 있으면 `_2`, `_3`...이 붙습니다.
 
 ## 실행 요구 사항
 
@@ -25,8 +32,6 @@ Xbox 360 일본판 `지구방위군3` ISO에 현재 확정된 한글 패치(AI �
 
 ## 다운로드
 **[릴리즈 페이지](../../releases)** 에서 다운로드하세요.
-
-**[xextool.exe 다운로드](https://digiex.net/threads/xextool-6-3-download.9523/)** 
 
 본 패치를 다운로드하거나 사용하는 경우 아래의 면책조항 및 이용안내를 확인하고 이에 동의한 것으로 간주합니다.
 
@@ -48,20 +53,23 @@ Xbox 360 일본판 `지구방위군3` ISO에 현재 확정된 한글 패치(AI �
 
 Copyright (c) 2026 Gideon
 
-재배포시에는 현재 페이지의 링크를 같이 포함해 주시면 감사하겠습니다.
-
 ### Fonts
 
 이 프로젝트는 경기천년체 폰트를 사용하고 있습니다.
 
 © GYEONGGI PROVINCE. All Rights Reserved.
 
-### Third-Party Software
+### 서드 파티 구성요소
+
+이 프로그램은 아래 구성요소를 포함하고 있으며, 각 구성요소는 해당 저작권자의 라이선스를 따릅니다.
+
+| 구성요소 | 용도 | 저작권 / 라이선스 |
+|---|---|---|
+| 경기천년체 | 게임 한글 폰트 · 프로그램 제목 글꼴 | © GYEONGGI PROVINCE. All Rights Reserved. |
+| extract-xiso | ISO 해제·재생성 | Copyright (c) 2003 in, BSD License |
+| iso2god-rs | GOD 변환 | Copyright (c) 2023 Ilia Pozdnyakov, MIT License |
+| XexTool v6.3 | XEX 확인 | xorloser |
 
 This product includes software developed by in <in@fishtank.com>.
 
-자세한 내용은 'docs/THIRD_PARTY_NOTICES' 디렉터리를 참고해 주세요.
-
----
-
-Developed with GPT-5.6
+각 구성요소의 라이선스 전문은 [docs/THIRD_PARTY_NOTICES.txt](docs/THIRD_PARTY_NOTICES.txt) 파일을 참고해 주세요.

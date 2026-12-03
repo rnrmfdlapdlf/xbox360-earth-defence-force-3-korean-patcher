@@ -32,5 +32,3 @@ packages/
 *.ttf
 *.otf
 
-# Distribution-only local documentation
-README.txt
